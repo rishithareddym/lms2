@@ -11,8 +11,10 @@ const db = new DatabaseSync(process.env.LMS_DB || path.join(DIR, 'lms.db'));
 
 db.exec(`PRAGMA journal_mode=WAL;PRAGMA busy_timeout=5000;
 CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY,v TEXT);
-CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,salt TEXT,hash TEXT,created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS users(id INTEGER PRIMARY KEY,name TEXT NOT NULL,email TEXT NOT NULL UNIQUE,salt TEXT,hash TEXT,google_sub TEXT,picture TEXT,email_verified INTEGER DEFAULT 0,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sessions(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL,expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS oauth_states(state TEXT PRIMARY KEY,nonce TEXT NOT NULL,verifier TEXT NOT NULL,redirect_uri TEXT NOT NULL,next_hash TEXT,expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS oauth_links(token TEXT PRIMARY KEY,user_id INTEGER NOT NULL,google_sub TEXT NOT NULL,email TEXT NOT NULL,name TEXT,picture TEXT,next_hash TEXT,expires_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS contests(id TEXT PRIMARY KEY,title TEXT,duration_ms INTEGER,max_subs INTEGER,participants INTEGER,status TEXT DEFAULT 'live',info_json TEXT);
 CREATE TABLE IF NOT EXISTS problems(contest_id TEXT,id TEXT,ord INTEGER,title TEXT,level TEXT,points INTEGER,description TEXT,input_fmt TEXT,output_fmt TEXT,constraints TEXT,time_limit_ms INTEGER,memory_mb INTEGER DEFAULT 256,meta_json TEXT,PRIMARY KEY(contest_id,id));
 CREATE TABLE IF NOT EXISTS tests(id INTEGER PRIMARY KEY,contest_id TEXT,problem_id TEXT,kind TEXT,idx INTEGER,input TEXT,expected TEXT,explanation TEXT);
@@ -24,6 +26,10 @@ CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,attempt_id INTEGER NOT 
 
 // Safe migrations if an older lms.db existed
 const addCol = (tbl, col, def) => { try { db.exec(`ALTER TABLE ${tbl} ADD COLUMN ${col} ${def}`); } catch (e) {} };
+addCol('users', 'google_sub', 'TEXT');
+addCol('users', 'picture', 'TEXT');
+addCol('users', 'email_verified', 'INTEGER DEFAULT 0');
+db.exec('CREATE UNIQUE INDEX IF NOT EXISTS ix_users_google_sub ON users(google_sub) WHERE google_sub IS NOT NULL');
 addCol('contests', 'info_json', 'TEXT');
 addCol('problems', 'memory_mb', 'INTEGER DEFAULT 256');
 addCol('problems', 'meta_json', 'TEXT');
@@ -230,7 +236,9 @@ async function seed() {
   for (const [uname, uemail, upw] of demoUsers) {
     if (!db.prepare('SELECT 1 FROM users WHERE email=?').get(uemail)) {
       const h = hashPwSync(upw);
-      db.prepare('INSERT INTO users(name,email,salt,hash,created_at) VALUES(?,?,?,?,?)').run(uname, uemail, h.salt, h.hash, Date.now());
+      db.prepare('INSERT INTO users(name,email,salt,hash,email_verified,created_at) VALUES(?,?,?,?,1,?)').run(uname, uemail, h.salt, h.hash, Date.now());
+    } else {
+      db.prepare('UPDATE users SET email_verified=1 WHERE email=? AND COALESCE(email_verified,0)=0').run(uemail);
     }
   }
 

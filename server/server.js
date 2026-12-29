@@ -4,6 +4,7 @@ const http = require('http'), fs = require('fs'), path = require('path'), crypto
 const { db, tx, hashPw, checkPw, seed } = require('./db');
 const J = require('./judge');
 const starters = require('./starters');
+const GA = require('./google-auth');
 
 const ready = seed();
 const HEALTH = J.detect();
@@ -70,9 +71,62 @@ const readBody = req => new Promise((ok, no) => {
 });
 
 const clientIp = req => TRUST_PROXY ? String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim() : req.socket.remoteAddress;
+const parseCookies = hdr => {
+  const out = {};
+  for (const part of String(hdr || '').split(';')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const k = part.slice(0, i).trim(), v = part.slice(i + 1).trim();
+    try { out[k] = decodeURIComponent(v); } catch (e) { out[k] = v; }
+  }
+  return out;
+};
+const isHttps = req => Boolean(req.socket && req.socket.encrypted) || (TRUST_PROXY && String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase() === 'https');
+const reqHost = req => {
+  const raw = String((TRUST_PROXY && req.headers['x-forwarded-host']) || req.headers.host || ('localhost:' + PORT)).split(',')[0].trim();
+  return /^[a-zA-Z0-9.-]+(:\d{1,5})?$/.test(raw) ? raw : ('localhost:' + PORT);
+};
+const reqOrigin = req => `${isHttps(req) ? 'https' : 'http'}://${reqHost(req)}`;
+const appendSetCookie = (res, val) => {
+  const prev = res.getHeader('Set-Cookie');
+  if (!prev) res.setHeader('Set-Cookie', val);
+  else res.setHeader('Set-Cookie', Array.isArray(prev) ? [...prev, val] : [prev, val]);
+};
+const setCookie = (res, req, name, val, maxAgeSec) => {
+  appendSetCookie(res, `${name}=${encodeURIComponent(val)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAgeSec}${isHttps(req) ? '; Secure' : ''}`);
+};
+const clearCookie = (res, req, name) => setCookie(res, req, name, '', 0);
+const redirect = (res, loc) => {
+  if (res.headersSent || res.writableEnded) return;
+  res.writeHead(302, { Location: loc, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+  res.end();
+};
+const checkSameOrigin = req => {
+  const orig = req.headers.origin;
+  if (orig) {
+    try { if (new URL(orig).host !== reqHost(req)) bad(403, 'Cross-origin request rejected'); }
+    catch (e) { bad(403, 'Cross-origin request rejected'); }
+  } else if (req.headers['sec-fetch-site'] === 'cross-site') {
+    bad(403, 'Cross-origin request rejected');
+  }
+};
+const userObj = u => ({
+  id: u.id,
+  name: u.name,
+  email: u.email,
+  picture: u.picture || null,
+  googleLinked: Boolean(u.google_sub),
+  hasPassword: Boolean(u.hash),
+  role: u.email === 'admin@bmsce.ac.in' ? 'Admin' : 'Student'
+});
 const userFrom = req => {
   const m = /^Bearer ([a-f0-9]{64})$/.exec(req.headers.authorization || '');
-  return m ? db.prepare('SELECT u.id,u.name,u.email FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>?').get(m[1], now()) || null : null;
+  const sid = !m ? parseCookies(req.headers.cookie).lms_sid : '';
+  const tok = m ? m[1] : (/^[a-f0-9]{64}$/.test(sid || '') ? sid : '');
+  if (!tok) return null;
+  const u = db.prepare('SELECT u.id,u.name,u.email,u.picture,u.google_sub,u.hash FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=? AND s.expires_at>?').get(tok, now());
+  if (!u) return null;
+  return { ...u, _tok: tok, _via: m ? 'bearer' : 'cookie' };
 };
 
 const fails = new Map();
@@ -210,35 +264,190 @@ const R = (m, p, h, auth = true) => {
   routes.push({ m, re, keys, h, auth });
 };
 
-R('GET', '/api/health', c => ({ ok: true, languages: J.detect(), node: process.version, sebRequired: REQUIRE_SEB, isSeb: isSebReq(c.req) }), false);
+R('GET', '/api/health', c => ({ ok: true, languages: J.detect(), node: process.version, sebRequired: REQUIRE_SEB, isSeb: isSebReq(c.req), googleEnabled: GA.getConfig().enabled }), false);
+R('GET', '/api/auth/session', c => ({ authenticated: Boolean(c.u), user: c.u ? userObj(c.u) : null, googleEnabled: GA.getConfig().enabled }), false);
+
 R('POST', '/api/auth/register', async c => {
   const b = c.body, name = String(b.name || '').trim().slice(0, 60), email = String(b.email || '').trim().toLowerCase(), pw = String(b.password || '');
   if (!name) bad(400, 'Enter your name');
   if (!/^\S+@\S+\.\S+$/.test(email) || email.length > 120) bad(400, 'Enter a valid email address');
   if (pw.length < 6 || pw.length > 100) bad(400, 'Password must be 6–100 characters');
-  if (db.prepare('SELECT 1 FROM users WHERE email=?').get(email)) bad(409, 'An account with this email already exists');
-  const h = await hashPw(pw), r = db.prepare('INSERT INTO users(name,email,salt,hash,created_at) VALUES(?,?,?,?,?)').run(name, email, h.salt, h.hash, now());
-  return session(Number(r.lastInsertRowid), name, email);
+  if (db.prepare('SELECT 1 FROM users WHERE LOWER(email)=?').get(email)) bad(409, 'An account with this email already exists');
+  const h = await hashPw(pw), r = db.prepare('INSERT INTO users(name,email,salt,hash,email_verified,created_at) VALUES(?,?,?,?,0,?)').run(name, email, h.salt, h.hash, now());
+  const user = db.prepare('SELECT id,name,email,picture,google_sub,hash FROM users WHERE id=?').get(Number(r.lastInsertRowid));
+  return session(user, c);
 }, false);
 
 R('POST', '/api/auth/login', async c => {
   const email = String(c.body.email || '').trim().toLowerCase(), pw = String(c.body.password || ''), key = clientIp(c.req) + '|' + email;
   throttle(key);
-  const u = db.prepare('SELECT * FROM users WHERE email=?').get(email);
+  const u = db.prepare('SELECT * FROM users WHERE LOWER(email)=?').get(email);
+  if (u && !u.hash && u.google_sub) { failed(key); bad(401, 'This account uses Google Sign-In. Click "Continue with Google" to continue.'); }
   if (!u || !(await checkPw(pw, u.salt, u.hash))) { failed(key); bad(401, 'Incorrect email or password'); }
   fails.delete(key);
-  return session(u.id, u.name, u.email);
+  return session(u, c);
 }, false);
 
-function session(id, name, email) {
+function session(u, c) {
   const t = crypto.randomBytes(32).toString('hex');
   db.prepare('DELETE FROM sessions WHERE expires_at<?').run(now());
-  db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(t, id, now() + 7 * 864e5);
-  return { token: t, user: { id, name, email } };
+  db.prepare('INSERT INTO sessions VALUES(?,?,?)').run(t, u.id, now() + 7 * 864e5);
+  if (c && c.res && c.req) setCookie(c.res, c.req, 'lms_sid', t, 7 * 86400);
+  return { token: t, user: userObj(u) };
 }
 
-R('POST', '/api/auth/logout', c => { db.prepare('DELETE FROM sessions WHERE token=?').run(c.req.headers.authorization.slice(7)); return { ok: true }; });
-R('GET', '/api/me', c => ({ user: c.u }));
+R('GET', '/api/auth/google/start', c => {
+  const cfg = GA.getConfig();
+  if (!cfg.enabled) {
+    return redirect(c.res, '/#login?oauth_error=' + encodeURIComponent('Google Sign-In is not configured on this server yet. Configure GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET.'));
+  }
+  const state = GA.randomUrlToken(), nonce = GA.randomUrlToken(), verifier = GA.randomUrlToken();
+  const redirectUri = cfg.redirectUri || (reqOrigin(c.req) + '/api/auth/google/callback');
+  const nextHash = GA.safeNextHash(c.url.searchParams.get('next'));
+  db.prepare('DELETE FROM oauth_states WHERE expires_at<?').run(now());
+  db.prepare('INSERT INTO oauth_states(state,nonce,verifier,redirect_uri,next_hash,expires_at) VALUES(?,?,?,?,?,?)').run(state, nonce, verifier, redirectUri, nextHash, now() + 10 * 60e3);
+  setCookie(c.res, c.req, 'lms_oauth_state', GA.signToken(state, cfg), 600);
+  const qs = new URLSearchParams({
+    client_id: cfg.clientId,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'openid email profile',
+    state,
+    nonce,
+    code_challenge: GA.pkceChallenge(verifier),
+    code_challenge_method: 'S256',
+    prompt: 'select_account'
+  });
+  return redirect(c.res, `${cfg.authUrl}?${qs.toString()}`);
+}, false);
+
+R('GET', '/api/auth/google/callback', async c => {
+  const cfg = GA.getConfig();
+  const failLogin = msg => redirect(c.res, '/#login?oauth_error=' + encodeURIComponent(msg));
+  const cookies = parseCookies(c.req.headers.cookie);
+  clearCookie(c.res, c.req, 'lms_oauth_state');
+
+  const gErr = c.url.searchParams.get('error');
+  if (gErr) {
+    return failLogin(gErr === 'access_denied' ? 'Google sign-in was cancelled.' : 'Google sign-in could not be completed. Please try again.');
+  }
+  if (!cfg.enabled) return failLogin('Google Sign-In is not configured on this server.');
+
+  const code = String(c.url.searchParams.get('code') || ''), state = String(c.url.searchParams.get('state') || '');
+  const cookieState = GA.verifySignedToken(cookies.lms_oauth_state, cfg);
+  if (!code || !state || !cookieState || state.length !== cookieState.length || !crypto.timingSafeEqual(Buffer.from(state), Buffer.from(cookieState))) {
+    return failLogin('Invalid or expired Google sign-in state. Please try again.');
+  }
+
+  let st = null;
+  tx(() => {
+    db.prepare('DELETE FROM oauth_states WHERE expires_at<?').run(now());
+    st = db.prepare('SELECT * FROM oauth_states WHERE state=?').get(state);
+    db.prepare('DELETE FROM oauth_states WHERE state=?').run(state);
+  });
+  if (!st || st.expires_at <= now()) return failLogin('Google sign-in session expired. Please try again.');
+
+  try {
+    const tokens = await GA.exchangeCode({ code, codeVerifier: st.verifier, redirectUri: st.redirect_uri }, cfg);
+    const profile = await GA.verifyIdToken(tokens.id_token, st.nonce, cfg);
+
+    let outcome = null;
+    tx(() => {
+      const bySub = db.prepare('SELECT * FROM users WHERE google_sub=?').get(profile.sub);
+      if (bySub) {
+        db.prepare('UPDATE users SET picture=COALESCE(?,picture), email_verified=1 WHERE id=?').run(profile.picture, bySub.id);
+        outcome = { kind: 'login', user: db.prepare('SELECT * FROM users WHERE id=?').get(bySub.id) };
+        return;
+      }
+      const byEmail = db.prepare('SELECT * FROM users WHERE LOWER(email)=?').get(profile.email);
+      if (byEmail) {
+        if (byEmail.google_sub && byEmail.google_sub !== profile.sub) {
+          outcome = { kind: 'error', message: 'This email is already linked to a different Google account.' };
+          return;
+        }
+        if (byEmail.email_verified === 1) {
+          db.prepare('UPDATE users SET google_sub=?, picture=COALESCE(?,picture) WHERE id=?').run(profile.sub, profile.picture, byEmail.id);
+          outcome = { kind: 'login', user: db.prepare('SELECT * FROM users WHERE id=?').get(byEmail.id) };
+          return;
+        }
+        if (!byEmail.hash) {
+          outcome = { kind: 'error', message: 'Existing account email is unverified and cannot be automatically linked.' };
+          return;
+        }
+        const linkTok = crypto.randomBytes(32).toString('hex');
+        db.prepare('DELETE FROM oauth_links WHERE expires_at<?').run(now());
+        db.prepare('INSERT INTO oauth_links(token,user_id,google_sub,email,name,picture,next_hash,expires_at) VALUES(?,?,?,?,?,?,?,?)')
+          .run(linkTok, byEmail.id, profile.sub, profile.email, profile.name, profile.picture, st.next_hash, now() + 10 * 60e3);
+        outcome = { kind: 'link', linkTok, email: profile.email };
+        return;
+      }
+      const r = db.prepare('INSERT INTO users(name,email,google_sub,picture,email_verified,created_at) VALUES(?,?,?,?,1,?)')
+        .run(profile.name, profile.email, profile.sub, profile.picture, now());
+      outcome = { kind: 'login', user: db.prepare('SELECT * FROM users WHERE id=?').get(Number(r.lastInsertRowid)) };
+    });
+
+    if (outcome.kind === 'error') return failLogin(outcome.message);
+    if (outcome.kind === 'link') {
+      setCookie(c.res, c.req, 'lms_link', GA.signToken(outcome.linkTok, cfg), 600);
+      return redirect(c.res, '/#login?link=1&email=' + encodeURIComponent(outcome.email));
+    }
+    session(outcome.user, c);
+    return redirect(c.res, '/#' + (st.next_hash || 'dashboard'));
+  } catch (e) {
+    console.error('[oauth-google]', e && e.message || e);
+    return failLogin(e && e.message && /verified/i.test(e.message) ? e.message : 'Google authentication failed. Please try again.');
+  }
+}, false);
+
+R('POST', '/api/auth/google/link', async c => {
+  checkSameOrigin(c.req);
+  const cfg = GA.getConfig();
+  const cookies = parseCookies(c.req.headers.cookie);
+  const linkTok = GA.verifySignedToken(cookies.lms_link, cfg);
+  if (!linkTok) bad(401, 'Account linking session expired. Click Continue with Google again.');
+  db.prepare('DELETE FROM oauth_links WHERE expires_at<?').run(now());
+  const row = db.prepare('SELECT * FROM oauth_links WHERE token=?').get(linkTok);
+  if (!row || row.expires_at <= now()) { clearCookie(c.res, c.req, 'lms_link'); bad(401, 'Account linking session expired. Click Continue with Google again.'); }
+  const u = db.prepare('SELECT * FROM users WHERE id=?').get(row.user_id);
+  if (!u || !u.hash) { clearCookie(c.res, c.req, 'lms_link'); bad(404, 'Account not found'); }
+
+  const pw = String(c.body.password || ''), key = clientIp(c.req) + '|link|' + u.email;
+  throttle(key);
+  if (!(await checkPw(pw, u.salt, u.hash))) { failed(key); bad(401, 'Incorrect password for ' + u.email); }
+  fails.delete(key);
+
+  let updated = null;
+  tx(() => {
+    const fresh = db.prepare('SELECT * FROM oauth_links WHERE token=?').get(linkTok);
+    if (!fresh) bad(401, 'Account linking session already used.');
+    db.prepare('DELETE FROM oauth_links WHERE token=?').run(linkTok);
+    db.prepare('UPDATE users SET google_sub=?, picture=COALESCE(?,picture), email_verified=1 WHERE id=?').run(fresh.google_sub, fresh.picture, u.id);
+    updated = db.prepare('SELECT * FROM users WHERE id=?').get(u.id);
+  });
+  clearCookie(c.res, c.req, 'lms_link');
+  return Object.assign(session(updated, c), { nextHash: row.next_hash || 'dashboard' });
+}, false);
+
+R('POST', '/api/auth/google/link/cancel', c => {
+  checkSameOrigin(c.req);
+  const cfg = GA.getConfig();
+  const cookies = parseCookies(c.req.headers.cookie);
+  const linkTok = GA.verifySignedToken(cookies.lms_link, cfg);
+  if (linkTok) db.prepare('DELETE FROM oauth_links WHERE token=?').run(linkTok);
+  clearCookie(c.res, c.req, 'lms_link');
+  return { ok: true };
+}, false);
+
+R('POST', '/api/auth/logout', c => {
+  const cookies = parseCookies(c.req.headers.cookie);
+  const sid = /^[a-f0-9]{64}$/.test(cookies.lms_sid || '') ? cookies.lms_sid : '';
+  const m = /^Bearer ([a-f0-9]{64})$/.exec(c.req.headers.authorization || '');
+  if (m) db.prepare('DELETE FROM sessions WHERE token=?').run(m[1]);
+  if (sid && (!m || sid !== m[1])) db.prepare('DELETE FROM sessions WHERE token=?').run(sid);
+  clearCookie(c.res, c.req, 'lms_sid');
+  return { ok: true };
+});
+R('GET', '/api/me', c => ({ user: userObj(c.u) }));
 
 R('GET', '/api/contests', c => ({
   contests: db.prepare('SELECT * FROM contests ORDER BY rowid').all().map(x => {
@@ -420,9 +629,15 @@ const server = http.createServer(async (req, res) => {
     const m = rt.re.exec(url.pathname), p = {};
     rt.keys.forEach((k, i) => p[k] = decodeURIComponent(m[i + 1]));
     let u = null;
-    if (rt.auth) { u = userFrom(req); if (!u) return send(res, 401, { error: 'Please sign in' }); }
+    if (rt.auth) {
+      u = userFrom(req);
+      if (!u) return send(res, 401, { error: 'Please sign in' });
+      if (u._via === 'cookie' && req.method !== 'GET' && req.method !== 'HEAD') checkSameOrigin(req);
+    } else if (url.pathname === '/api/auth/session') {
+      u = userFrom(req);
+    }
     const body = req.method === 'POST' ? await readBody(req) : {};
-    const out = await rt.h({ req, res, u, p, body });
+    const out = await rt.h({ req, res, url, u, p, body });
     send(res, 200, out);
   } catch (e) {
     if (e instanceof HttpErr) send(res, e.c, { error: e.message });

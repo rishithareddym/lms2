@@ -156,5 +156,132 @@ r=await call('GET',CP,undefined,tok);T('expired attempt auto-marked done',r.j.at
 T('dummy contest archived cannot enter',(await call('POST','/api/contests/dummy/enter',{},tok)).s===403);
 T('unknown contest 404',(await call('GET','/api/contests/zzz',undefined,tok)).s===404);
 x=await call('POST','/api/auth/logout',{},tok);T('logout',x.j.ok&&(await call('GET','/api/me',undefined,tok)).s===401);
+
+/* ---- Google OAuth 2.0 / OpenID Connect + Account Linking tests ---- */
+const httpMod=require('http'),cryptoMod=require('crypto');
+// 1. Unconfigured fallback check
+let rNoCfg=await fetch(BASE+'/api/auth/google/start',{redirect:'manual'});
+T('google start unconfigured redirects safely',rNoCfg.status===302&&/oauth_error=/.test(rNoCfg.headers.get('location')||''));
+
+// 2. Real RSA-2048 JWKS + OAuth 2.0 Token Server
+const{publicKey,privateKey}=cryptoMod.generateKeyPairSync('rsa',{modulusLength:2048});
+const pubJwk=Object.assign(publicKey.export({format:'jwk'}),{kid:'test-key-1',alg:'RS256',use:'sig'});
+let mockCodeMap=new Map(),nextClaims=null,signWithBadKey=false;
+const{privateKey:badPrivKey}=cryptoMod.generateKeyPairSync('rsa',{modulusLength:2048});
+const signJwt=(claims,useBad=false)=>{
+  const h=Buffer.from(JSON.stringify({alg:'RS256',kid:'test-key-1',typ:'JWT'})).toString('base64url');
+  const p=Buffer.from(JSON.stringify(claims)).toString('base64url');
+  const s=cryptoMod.sign('RSA-SHA256',Buffer.from(h+'.'+p),useBad?badPrivKey:privateKey).toString('base64url');
+  return `${h}.${p}.${s}`;
+};
+const gServer=httpMod.createServer(async(req,res)=>{
+  const u=new URL(req.url,'http://x');
+  if(u.pathname==='/certs'){
+    res.writeHead(200,{'Content-Type':'application/json','Cache-Control':'public, max-age=300'});
+    return res.end(JSON.stringify({keys:[pubJwk]}));
+  }
+  if(u.pathname==='/token'&&req.method==='POST'){
+    const chunks=[];for await(const c of req)chunks.push(c);
+    const params=new URLSearchParams(Buffer.concat(chunks).toString('utf8'));
+    const rec=mockCodeMap.get(params.get('code'));
+    if(!rec)return res.writeHead(400).end(JSON.stringify({error:'invalid_grant'}));
+    const expectedCh=cryptoMod.createHash('sha256').update(params.get('code_verifier')||'').digest('base64url');
+    if(expectedCh!==rec.challenge)return res.writeHead(400).end(JSON.stringify({error:'invalid_verifier'}));
+    const nowSec=Math.floor(Date.now()/1000);
+    const claims=Object.assign({iss:'https://accounts.google.com',aud:'test-google-client',sub:'gsub-1',email:'gnew@bmsce.ac.in',email_verified:true,name:'Google New',picture:'https://lh3.googleusercontent.com/a/test-pic',nonce:rec.nonce,iat:nowSec,exp:nowSec+300},nextClaims||{});
+    const id_token=signJwt(claims,signWithBadKey);
+    res.writeHead(200,{'Content-Type':'application/json'});
+    return res.end(JSON.stringify({access_token:'mock-at',token_type:'Bearer',id_token}));
+  }
+  res.writeHead(404).end();
+});
+await new Promise(r=>gServer.listen(0,r));
+const GBASE='http://127.0.0.1:'+gServer.address().port;
+process.env.GOOGLE_CLIENT_ID='test-google-client';
+process.env.GOOGLE_CLIENT_SECRET='test-google-secret';
+process.env.GOOGLE_AUTH_URL=GBASE+'/auth';
+process.env.GOOGLE_TOKEN_URL=GBASE+'/token';
+process.env.GOOGLE_JWKS_URL=GBASE+'/certs';
+T('health reports googleEnabled=true when configured',(await call('GET','/api/health')).j.googleEnabled===true);
+
+const mergeCookies=(jar,res)=>{
+  const setCookies=res.headers.getSetCookie?res.headers.getSetCookie():[res.headers.get('set-cookie')].filter(Boolean);
+  for(const sc of setCookies){
+    const nv=sc.split(';')[0],i=nv.indexOf('=');
+    if(i>0){const k=nv.slice(0,i).trim(),v=nv.slice(i+1).trim();if(/Max-Age=0/i.test(sc)||!v)delete jar[k];else jar[k]=v}
+  }
+  return setCookies;
+};
+const cookieStr=jar=>Object.entries(jar).map(([k,v])=>`${k}=${v}`).join('; ');
+const runGoogleFlow=async(claimsOverride,opts={})=>{
+  const jar={};
+  const sRes=await fetch(BASE+'/api/auth/google/start'+(opts.next?'?next='+encodeURIComponent(opts.next):''),{redirect:'manual'});
+  const scStart=mergeCookies(jar,sRes);
+  const authLoc=new URL(sRes.headers.get('location'));
+  const st=authLoc.searchParams.get('state'),nonce=authLoc.searchParams.get('nonce'),ch=authLoc.searchParams.get('code_challenge');
+  const code='code-'+Math.random().toString(36).slice(2);
+  mockCodeMap.set(code,{nonce:opts.badNonce?'wrong-nonce':nonce,challenge:ch});
+  nextClaims=claimsOverride||null;signWithBadKey=!!opts.badSig;
+  const cbUrl=BASE+'/api/auth/google/callback?code='+encodeURIComponent(code)+'&state='+encodeURIComponent(opts.badState?'tampered-state':st);
+  const cbRes=await fetch(cbUrl,{redirect:'manual',headers:opts.noCookie?{}:{Cookie:cookieStr(jar)}});
+  const scCb=mergeCookies(jar,cbRes);
+  return{sRes,scStart,cbRes,scCb,loc:cbRes.headers.get('location')||'',jar,st,authLoc};
+};
+
+// 3. New Google user registration + HTTP-only cookie + protected route + persistence + logout
+let gf=await runGoogleFlow({sub:'gsub-new-1',email:'freshgoogle@bmsce.ac.in',name:'Fresh Google',picture:'https://lh3.googleusercontent.com/a/avatar1'},{next:'contests'});
+T('google start sends PKCE S256 & HttpOnly state cookie',gf.sRes.status===302&&gf.authLoc.searchParams.get('code_challenge_method')==='S256'&&gf.scStart.some(c=>/lms_oauth_state=.*HttpOnly.*SameSite=Lax/i.test(c)));
+T('google callback issues HttpOnly lms_sid cookie and redirects to #contests',gf.cbRes.status===302&&gf.loc==='/#contests'&&gf.scCb.some(c=>/lms_sid=.*HttpOnly.*SameSite=Lax/i.test(c))&&!/token=/.test(gf.loc));
+let cookieJar=gf.jar;
+let meCookie=await fetch(BASE+'/api/me',{headers:{Cookie:cookieStr(cookieJar)}});let meJson=await meCookie.json();
+T('cookie authenticates protected /api/me with profile picture & no password',meCookie.status===200&&meJson.user.email==='freshgoogle@bmsce.ac.in'&&meJson.user.picture==='https://lh3.googleusercontent.com/a/avatar1'&&meJson.user.googleLinked===true&&meJson.user.hasPassword===false);
+let gRow=db.prepare('SELECT * FROM users WHERE email=?').get('freshgoogle@bmsce.ac.in');
+T('google user stored without password hash/salt',!!gRow&&gRow.salt===null&&gRow.hash===null&&gRow.google_sub==='gsub-new-1'&&gRow.email_verified===1);
+T('password login blocked cleanly for Google-only account',(await call('POST','/api/auth/login',{email:'freshgoogle@bmsce.ac.in',password:'anything'})).s===401);
+let csrfBlocked=await fetch(BASE+'/api/contests/cie1/enter',{method:'POST',headers:{Cookie:cookieStr(cookieJar),Origin:'https://evil.example','Content-Type':'application/json'},body:'{}'});
+T('cookie CSRF origin mismatch blocked 403',csrfBlocked.status===403);
+let cOk=await fetch(BASE+'/api/contests',{headers:{Cookie:cookieStr(cookieJar)}});
+T('cookie accesses protected /api/contests',cOk.status===200);
+let outCookie=await fetch(BASE+'/api/auth/logout',{method:'POST',headers:{Cookie:cookieStr(cookieJar),'Content-Type':'application/json'},body:'{}'});
+mergeCookies(cookieJar,outCookie);
+T('cookie logout clears session & blocks /api/me 401',outCookie.status===200&&(await fetch(BASE+'/api/me',{headers:{Cookie:cookieStr(cookieJar)}})).status===401);
+
+// 4. Returning Google user login (no duplicate created)
+let gf2=await runGoogleFlow({sub:'gsub-new-1',email:'freshgoogle@bmsce.ac.in',name:'Fresh Google Updated',picture:'https://lh3.googleusercontent.com/a/avatar2'});
+T('returning google user logs in without duplicate',gf2.cbRes.status===302&&gf2.loc==='/#dashboard'&&db.prepare('SELECT COUNT(*) n FROM users WHERE LOWER(email)=?').get('freshgoogle@bmsce.ac.in').n===1);
+
+// 5. Verified existing account (rishitha@bmsce.ac.in) links automatically without duplicate & keeps password login
+let gfVerified=await runGoogleFlow({sub:'gsub-rishitha',email:'rishitha@bmsce.ac.in',name:'Muddam Rishitha',picture:'https://lh3.googleusercontent.com/a/rishi'});
+T('verified existing account links automatically',gfVerified.cbRes.status===302&&gfVerified.loc==='/#dashboard'&&db.prepare('SELECT COUNT(*) n FROM users WHERE LOWER(email)=?').get('rishitha@bmsce.ac.in').n===1&&db.prepare('SELECT google_sub FROM users WHERE email=?').get('rishitha@bmsce.ac.in').google_sub==='gsub-rishitha');
+T('linked account still allows email+password login',(await call('POST','/api/auth/login',{email:'rishitha@bmsce.ac.in',password:'Student@123'})).s===200);
+
+// 6. Unverified existing password account (t1@x.com) must NOT auto-link; requires password verification
+let gfUnv=await runGoogleFlow({sub:'gsub-t1',email:'t1@x.com',name:'Test User Google',picture:'https://lh3.googleusercontent.com/a/t1'});
+T('unverified password account prompts link instead of auto-login',gfUnv.cbRes.status===302&&gfUnv.loc.startsWith('/#login?link=1')&&!gfUnv.jar.lms_sid&&!!gfUnv.jar.lms_link&&db.prepare('SELECT google_sub FROM users WHERE email=?').get('t1@x.com').google_sub===null);
+let badLink=await fetch(BASE+'/api/auth/google/link',{method:'POST',headers:{Cookie:cookieStr(gfUnv.jar),'Content-Type':'application/json'},body:JSON.stringify({password:'wrongpw'})});
+T('link rejects wrong password 401',badLink.status===401);
+let okLink=await fetch(BASE+'/api/auth/google/link',{method:'POST',headers:{Cookie:cookieStr(gfUnv.jar),'Content-Type':'application/json'},body:JSON.stringify({password:'secret1'})});
+mergeCookies(gfUnv.jar,okLink);
+T('link succeeds with valid password and creates single linked user',okLink.status===200&&!!gfUnv.jar.lms_sid&&db.prepare('SELECT COUNT(*) n FROM users WHERE LOWER(email)=?').get('t1@x.com').n===1&&db.prepare('SELECT google_sub,email_verified FROM users WHERE email=?').get('t1@x.com').google_sub==='gsub-t1');
+
+// 7. Reject unverified Google email claim, cancelled OAuth, bad state, bad nonce, bad RSA sig, wrong audience
+let gfFailEmail=await runGoogleFlow({sub:'gsub-unver-g',email:'unvergoogle@bmsce.ac.in',email_verified:false});
+T('unverified google email rejected without creating account',gfFailEmail.cbRes.status===302&&/oauth_error=/.test(gfFailEmail.loc)&&!db.prepare('SELECT 1 FROM users WHERE email=?').get('unvergoogle@bmsce.ac.in'));
+let cancelRes=await fetch(BASE+'/api/auth/google/callback?error=access_denied',{redirect:'manual'});
+T('cancelled Google login redirects cleanly with oauth_error',cancelRes.status===302&&/cancelled/i.test(decodeURIComponent(cancelRes.headers.get('location')||'')));
+let badState=await runGoogleFlow({sub:'x',email:'x@bmsce.ac.in'},{badState:true});
+T('mismatched OAuth state rejected',/oauth_error=/.test(badState.loc)&&!badState.jar.lms_sid);
+let missingCookie=await runGoogleFlow({sub:'x',email:'x@bmsce.ac.in'},{noCookie:true});
+T('missing OAuth state cookie rejected',/oauth_error=/.test(missingCookie.loc)&&!missingCookie.jar.lms_sid);
+let badNonce=await runGoogleFlow({sub:'x',email:'x@bmsce.ac.in'},{badNonce:true});
+T('OIDC nonce mismatch rejected',/oauth_error=/.test(badNonce.loc)&&!badNonce.jar.lms_sid);
+let badSig=await runGoogleFlow({sub:'x',email:'x@bmsce.ac.in'},{badSig:true});
+T('forged RSA signature rejected',/oauth_error=/.test(badSig.loc)&&!badSig.jar.lms_sid);
+let badAud=await runGoogleFlow({sub:'x',email:'x@bmsce.ac.in',aud:'wrong-client'});
+T('wrong OIDC audience rejected',/oauth_error=/.test(badAud.loc)&&!badAud.jar.lms_sid);
+let badConf=await runGoogleFlow({sub:'gsub-other',email:'rishitha@bmsce.ac.in'});
+T('conflicting Google sub on linked account rejected',/oauth_error=/.test(badConf.loc)&&!badConf.jar.lms_sid);
+gServer.close();
+
 console.log(`\n${fail?'FAILED':'ALL PASSED'}: ${pass} passed, ${fail} failed`);server.close();process.exit(fail?1:0);
 })().catch(e=>{console.error('TEST CRASH',e);process.exit(2)});

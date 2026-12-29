@@ -101,6 +101,14 @@ body.pub aside,body.pub header,body.pub #tg{display:none}body.pub #view{padding:
 .sbtn{width:100%;height:46px;background:var(--acc);color:var(--bg);border:0;border-radius:10px;font-weight:600;font-size:15px;font-family:inherit;cursor:pointer;margin-top:6px}.sbtn:hover{background:var(--acc2)}
 .orc{text-align:center;margin:22px 0;position:relative;font-size:11px;color:var(--mut2);letter-spacing:.06em}.orc:before{content:"";position:absolute;left:0;right:0;top:50%;border-top:1px solid var(--bd)}.orc span{position:relative;background:var(--card);padding:0 12px}
 .ob{height:46px;background:var(--card2);border:1px solid var(--bd);border-radius:10px;color:var(--tx);font-weight:600;font-family:inherit;font-size:14px;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px}.ob:hover{background:#2d2a38}
+.gb-google{width:100%;height:46px;padding:0 16px;background:#ffffff;color:#1f1f1f;border:1px solid #d1d5db;border-radius:10px;font-family:inherit;font-size:14px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:10px;cursor:pointer;transition:background .15s,border-color .15s,box-shadow .15s,transform .06s}
+.gb-google:hover:not(:disabled){background:#f8f9fa;border-color:var(--acc)}
+.gb-google:focus-visible{outline:0;border-color:var(--acc);box-shadow:0 0 0 3px var(--acc-bd)}
+.gb-google:active:not(:disabled){transform:translateY(1px)}
+.gb-google:disabled{opacity:.75;cursor:wait}
+.gb-spin{width:16px;height:16px;border:2px solid rgba(31,31,31,.2);border-top-color:#7c3aed;border-radius:50%;animation:gbspin .65s linear infinite;flex-shrink:0}
+@keyframes gbspin{to{transform:rotate(360deg)}}
+.hav img,.av img{width:100%;height:100%;object-fit:cover;border-radius:50%;display:block}
 .gg{font-size:18px;background:linear-gradient(135deg,#4285f4 25%,#ea4335 25% 50%,#fbbc05 50% 75%,#34a853 75%);-webkit-background-clip:text;color:transparent}
 .lgr{padding:30px 50px 20px 48px;background:radial-gradient(600px 420px at 78% 22%,rgba(201,155,234,.14),transparent),radial-gradient(500px 380px at 20% 85%,rgba(249,115,22,.08),transparent),var(--bg);display:flex;flex-direction:column}
 .lgr h1{font-size:34px;font-weight:600;line-height:1.2;margin:34px 0 18px;max-width:440px}.lgr>p{font-size:16px;line-height:1.6;max-width:410px;margin-bottom:40px;color:var(--mut)}

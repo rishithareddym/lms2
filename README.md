@@ -33,6 +33,13 @@ cd server && node --no-warnings server.js
   ```
 - **Render.com**: Push this `bmsce-lms` folder to a Git repo and deploy using `render.yaml` (Docker runtime + persistent `/data` disk).
 
+## Google OAuth 2.0 Setup (Optional)
+
+Set these environment variables on your host (Render Dashboard → Environment, Docker, or local shell — never commit real secrets; see `.env.example`):
+- `GOOGLE_CLIENT_ID`: OAuth 2.0 Client ID from Google Cloud Console
+- `GOOGLE_CLIENT_SECRET`: OAuth 2.0 Client Secret
+- `GOOGLE_REDIRECT_URI` *(optional)*: override callback URL if needed (auto-derived as `<origin>/api/auth/google/callback`)
+
 ## Automated Tests
 ```sh
 cd server

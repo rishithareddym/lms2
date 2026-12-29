@@ -1,7 +1,11 @@
 const TOK={get(){try{return localStorage.getItem('lmsToken')}catch(e){return window._tok||null}},set(v){window._tok=v;try{localStorage.setItem('lmsToken',v)}catch(e){}},clear(){window._tok=null;try{localStorage.removeItem('lmsToken');localStorage.removeItem('lmsUser')}catch(e){}}};
-const NAME=()=>{try{return JSON.parse(localStorage.getItem('lmsUser')).name||'Student'}catch(e){return'Student'}};
-const EMAIL=()=>{try{return JSON.parse(localStorage.getItem('lmsUser')).email||''}catch(e){return''}};
+const USR=()=>{try{return JSON.parse(localStorage.getItem('lmsUser'))||{}}catch(e){return{}}};
+const NAME=()=>USR().name||'Student';
+const EMAIL=()=>USR().email||'';
+const PIC=()=>USR().picture||'';
 const INIT=()=>NAME().split(/\s+/).map(w=>w[0]||'').join('').slice(0,2).toUpperCase();
+const escH=s=>String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const havHtml=()=>PIC()?`<img src="${escH(PIC())}" alt="${escH(NAME())}" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display=''"><span style="display:none">${INIT()||'U'}</span>`:`<span>${INIT()||'U'}</span>`;
 const TOP=[['dashboard','Dashboard','home']];
 const NAV=[["Academic",[["courses","My courses","book"],["join","Join course","userplus"],["assignments","Assignments","filecode"],["quizzes","Quizzes","clip"],["session","Join session","video"]]],
 ["Competitive",[["problems","Assigned problems","puzzle"],["contests","Contests","swords"],["submissions","My submissions","history"],["leaderboard","Leaderboard","trophy"],["skills","Skill analytics","line"],["coding","Coding analytics","bars"],["interviews","AI interviews","mic"]]],
@@ -123,7 +127,7 @@ app:()=>`${rNav('app')}<div class="card" style="text-align:center;padding:56px 2
 spec:()=>rCards('spec','Spec Studio','Turn vague asks into crisp engineering specs an agent can execute',[['Add a notifications feature','MEDIUM · Product','Write a concise spec for Slack-style real-time notifications','Write spec']]),
 design:()=>rCards('design','Design Round','Practice live, adaptive system-design interviews',[['High-Performance Competitive Coding Platform','MEDIUM · Competitive Coding Platform','Design a platform supporting 20,000 concurrent users with sub-2s judging','Start round']]),
 security:()=>rCards('security','Security & AI','Review plausible, confident AI code — and find what is unsafe',[['Reviewing AI-written code for safety','MEDIUM · AppSec','3 scenarios · Audit AI suggestions and decide what is wrong','Start']]),
-profile:()=>`${head('My Profile','Update your personal details and profile photo')}<div class="card"><div class="row" style="justify-content:flex-start;gap:16px"><span class="av" style="width:56px;height:56px;background:var(--card2);border:1px solid var(--bd);font-size:19px">${INIT()}</span><div><b style="font-size:18px;font-weight:600">${NAME()}</b> <span class="chip" style="margin-left:6px">Student</span><div class="mut">${EMAIL()} · CSE · BMSCE</div></div></div></div><div class="ctabs"><span class="on">General</span><span onclick="CT.toast('2 badges earned')">Badges</span><span onclick="CT.toast('Add LinkedIn/GitHub in Preferences')">Professional</span><span onclick="CT.toast('Dark plum theme active')">Preferences</span></div><div class="card"><b>General information</b><p class="mut" style="margin:4px 0 14px">Update your display name and profile details.</p><div class="g2e"><div><label class="mut">Display name</label><input class="li" style="height:40px;margin-top:6px" value="${NAME()}" readonly></div><div><label class="mut">Email</label><input class="li" style="height:40px;margin-top:6px" value="${EMAIL()}" readonly></div></div><div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button class="pbtn" onclick="CT.toast('Profile details are synced with BMSCE SSO')">Save changes</button></div></div>`
+profile:()=>`${head('My Profile','Update your personal details and profile photo')}<div class="card"><div class="row" style="justify-content:flex-start;gap:16px"><span class="av" style="width:56px;height:56px;background:var(--card2);border:1px solid var(--bd);font-size:19px;overflow:hidden;position:relative">${PIC()?`<img src="${escH(PIC())}" alt="${escH(NAME())}" referrerpolicy="no-referrer" onerror="this.style.display='none';this.nextElementSibling.style.display=''">`:''}<span style="${PIC()?'display:none':''}">${INIT()}</span></span><div><b style="font-size:18px;font-weight:600">${escH(NAME())}</b> <span class="chip" style="margin-left:6px">${escH(USR().role||'Student')}</span>${USR().googleLinked?` <span class="chip" style="margin-left:4px;color:var(--acc);border-color:var(--acc-bd);background:var(--acc-bg)">Google Linked</span>`:''}<div class="mut">${escH(EMAIL())} · CSE · BMSCE</div></div></div></div><div class="ctabs"><span class="on">General</span><span onclick="CT.toast('2 badges earned')">Badges</span><span onclick="CT.toast('Add LinkedIn/GitHub in Preferences')">Professional</span><span onclick="CT.toast('Dark plum theme active')">Preferences</span></div><div class="card"><b>General information</b><p class="mut" style="margin:4px 0 14px">Update your display name and profile details.</p><div class="g2e"><div><label class="mut">Display name</label><input class="li" style="height:40px;margin-top:6px" value="${escH(NAME())}" readonly></div><div><label class="mut">Email</label><input class="li" style="height:40px;margin-top:6px" value="${escH(EMAIL())}" readonly></div></div><div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap"><button class="pbtn" onclick="CT.toast('Profile details are synced with BMSCE SSO')">Save changes</button></div></div>`
 });
 
 window.APP={
@@ -178,13 +182,13 @@ const COLL=new Set();
 function sideHTML(act,r){const L=n=>`<a href="#${n[0]}" class="${n[0]==act?'on':''}">${ico(n[2])}<span>${n[1].replace('&','&amp;')}</span></a>`;
 return`<div class="logo" onclick="location.hash='dashboard'" style="cursor:pointer"><i>${ico('codexml',18)}</i><span>BMSCE LMS</span></div><nav class="snav">`+TOP.map(L).join('')+NAV.map(g=>{const has=g[1].some(n=>n[0]==act),open=!COLL.has(g[0]);return`<div class="grp ${has?'act':''}" onclick="toggleGrp('${g[0]}')">${has?'<i class="gd"></i>':''}${g[0].replace('&amp;','&')}<span class="chv ${open?'':'cl'}">${ico('up',14)}</span></div>`+(open?g[1].map(L).join(''):'')}).join('')+`</nav><div class="sfoot">${L(['profile','My profile','user']).replace(`class="${'profile'==act?'on':''}"`,`class="${r=='profile'?'on':''}"`)}</div>`}
 window.toggleGrp=g=>{COLL.has(g)?COLL.delete(g):COLL.add(g);const r=(window.ROUTE||'dashboard').split('/')[0];side.innerHTML=sideHTML(r=='contest'?'contests':r,r)};
-document.querySelector('header').innerHTML=`<button class="hamb" onclick="document.body.classList.toggle('nav-open')" aria-label="Menu">${ico('menu',20)}</button><div class="search" onclick="APP.openSearch()" style="cursor:pointer"><span class="sl">${ico('search',15)} Search courses, problems, pages</span><kbd>Ctrl K</kbd></div><div class="sp"></div><span class="pill o" title="Current streak">${ico('flame',15)} 0-day streak</span><span class="pill y" title="Total XP">${ico('staro',15)} 8,085 XP</span><span class="hi" style="cursor:pointer" onclick="CT.toast('Dark theme active')" title="Theme">${ico('moon',17)}</span><span class="bell" style="cursor:pointer" onclick="APP.notif()" title="Notifications">${ico('bell',17)}<b>3</b></span><div class="hav-w" id="havw"><button type="button" class="hav" id="hav" onclick="APP.toggleUserMenu(event)">${INIT()||'U'}</button></div>`;
+document.querySelector('header').innerHTML=`<button class="hamb" onclick="document.body.classList.toggle('nav-open')" aria-label="Menu">${ico('menu',20)}</button><div class="search" onclick="APP.openSearch()" style="cursor:pointer"><span class="sl">${ico('search',15)} Search courses, problems, pages</span><kbd>Ctrl K</kbd></div><div class="sp"></div><span class="pill o" title="Current streak">${ico('flame',15)} 0-day streak</span><span class="pill y" title="Total XP">${ico('staro',15)} 8,085 XP</span><span class="hi" style="cursor:pointer" onclick="CT.toast('Dark theme active')" title="Theme">${ico('moon',17)}</span><span class="bell" style="cursor:pointer" onclick="APP.notif()" title="Notifications">${ico('bell',17)}<b>3</b></span><div class="hav-w" id="havw"><button type="button" class="hav" id="hav" onclick="APP.toggleUserMenu(event)">${havHtml()}</button></div>`;
 APP.toggleUserMenu=e=>{
   e&&e.stopPropagation();
   const ex=document.getElementById('umenu');if(ex){ex.remove();return}
   const w=document.getElementById('havw');if(!w)return;
   const m=document.createElement('div');m.id='umenu';m.className='umenu';
-  m.innerHTML=`<div class="um-h"><b>${NAME()}</b><small>${EMAIL()}</small><small style="color:var(--acc);margin-top:2px">Student</small></div><a class="um-r" href="#profile" onclick="document.getElementById('umenu').remove()">${ico('user',14)} Profile &amp; settings</a><button type="button" class="um-r" onclick="document.getElementById('umenu').remove();APP.openSearch()">${ico('sliders',14)} Keyboard shortcuts</button><button type="button" class="um-r" style="color:#f87171" onclick="document.getElementById('umenu').remove();AUTH.out()">⎋ Log out</button>`;
+  m.innerHTML=`<div class="um-h"><b>${escH(NAME())}</b><small>${escH(EMAIL())}</small><small style="color:var(--acc);margin-top:2px">${escH(USR().role||'Student')}</small></div><a class="um-r" href="#profile" onclick="document.getElementById('umenu').remove()">${ico('user',14)} Profile &amp; settings</a><button type="button" class="um-r" onclick="document.getElementById('umenu').remove();APP.openSearch()">${ico('sliders',14)} Keyboard shortcuts</button><button type="button" class="um-r" style="color:#f87171" onclick="document.getElementById('umenu').remove();AUTH.out()">⎋ Log out</button>`;
   w.appendChild(m);
 };
 document.addEventListener('click',e=>{const m=document.getElementById('umenu');if(m&&!e.target.closest('#havw'))m.remove()});
@@ -193,25 +197,34 @@ function render(){
   const au=TOK.get();
   let full=location.hash.slice(1)||(au?'dashboard':'landing');
   if(!location.hash)history.replaceState(null,'','#'+full);
-  if(!au&&!/^(landing|login)/.test(full)){
-    if(full&&full!=='dashboard'){try{sessionStorage.setItem('lmsNext',full)}catch(e){}full='login';history.replaceState(null,'','#login')}
+  const qIdx=full.indexOf('?'),pathOnly=qIdx>=0?full.slice(0,qIdx):full,qs=qIdx>=0?full.slice(qIdx+1):'';
+  const r=pathOnly.split('/')[0],act=r=='contest'?'contests':r=='quiz'?'quizzes':r;window.ROUTE=pathOnly;
+  if(!au&&window.AUTH&&!window._sessChecked&&!/^(landing|login)/.test(r)){
+    document.body.classList.toggle('pub',true);
+    view.innerHTML='<div class="center mut" style="margin-top:120px">Restoring session…</div>';
+    AUTH.syncSession&&AUTH.syncSession(full);
+    return;
+  }
+  if(!au&&!/^(landing|login)/.test(r)){
+    if(full&&full!=='dashboard'){try{sessionStorage.setItem('lmsNext',pathOnly)}catch(e){}full='login';history.replaceState(null,'','#login')}
     else{full='landing';history.replaceState(null,'','#landing')}
   }
-  if(au&&/^login/.test(full)){full='dashboard';history.replaceState(null,'','#dashboard')}
-  const r=full.split('/')[0],act=r=='contest'?'contests':r=='quiz'?'quizzes':r;window.ROUTE=full;
-  const isArena=/\/arena$/.test(full);
-  const isSq=/^quiz\//.test(full);
+  const fPath=(full.indexOf('?')>=0?full.slice(0,full.indexOf('?')):full),fr=fPath.split('/')[0];
+  if(au&&fr==='login'&&!qs){full='dashboard';history.replaceState(null,'','#dashboard');window.ROUTE='dashboard'}
+  const finPath=(full.indexOf('?')>=0?full.slice(0,full.indexOf('?')):full),finR=finPath.split('/')[0],finAct=finR=='contest'?'contests':finR=='quiz'?'quizzes':finR;window.ROUTE=finPath;
+  const isArena=/\/arena$/.test(finPath);
+  const isSq=/^quiz\//.test(finPath);
   const st=window.CTX&&CTX.ST;
-  const isQuiz=isSq||!!(isArena&&window.Quiz&&st&&st.attempt&&st.attempt.status==='live'&&!Quiz.isDone(full.split('/')[1]||st.contest.id,st.attempt.startedAt));
+  const isQuiz=isSq||!!(isArena&&window.Quiz&&st&&st.attempt&&st.attempt.status==='live'&&!Quiz.isDone(finPath.split('/')[1]||st.contest.id,st.attempt.startedAt));
   if(!isArena&&window.Arena&&Arena.forget)Arena.forget();
   document.body.classList.toggle('arenaMode',isArena&&!isQuiz);
   document.body.classList.toggle('quizMode',isQuiz);
-  document.body.classList.toggle('pub',r=='landing'||r=='login');
-  const hb=document.getElementById('hav');if(hb)hb.textContent=INIT()||'U';
-  side.innerHTML=sideHTML(act,r);
-  view.innerHTML=(P[r]||P.dashboard)();
+  document.body.classList.toggle('pub',finR=='landing'||finR=='login');
+  const hb=document.getElementById('hav');if(hb)hb.innerHTML=havHtml();
+  side.innerHTML=sideHTML(finAct,finR);
+  view.innerHTML=(P[finR]||P.dashboard)();
   scrollTo(0,0);
-  if(window.afterRender)afterRender(full);
+  if(window.afterRender)afterRender(finPath);
 }
 document.getElementById('tg').onclick=()=>document.body.classList.toggle('col');
 addEventListener('hashchange',render);
